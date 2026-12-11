@@ -36,7 +36,7 @@ report/euribor_state_space_model.html   rendered report with all code outputs an
 figures/                                selected plots used in this README
 ```
 
-To read the full report, download `report/euribor_state_space_model.html` and open it in a browser.
+**[View the full report](https://akhmedov1231.github.io/euribor-state-space-model/report/euribor_state_space_model.html)** with all code outputs and plots.
 
 ## Known limitations
 
