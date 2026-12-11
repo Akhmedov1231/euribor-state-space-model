@@ -1,0 +1,1449 @@
+
+---
+title: "State Space Modeling of Monthly Nominal Interest Rates with Lagged VIX Index"
+author: "Eldor Akhmedov & Akbarkhon Tursunaliev"
+date: "`r Sys.Date()`"
+
+output:
+  html_document:
+    toc: false
+    number_sections: false
+    theme: united
+    highlight: tango
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center"
+)
+
+library(eurostat)
+library(quantmod)
+library(dlm)
+library(xts)
+library(zoo)
+library(tseries)
+library(dplyr)
+library(knitr)
+library(forecast)
+```
+
+# 1. Introduction
+
+Interest rates play a central role in modern financial systems and monetary policy transmission mechanisms. In the Euro Area, short-term market interest rates such as the 3-month EURIBOR serve as key indicators of liquidity conditions, monetary expectations and financial market dynamics. Understanding the behavior of interest rates is therefore essential for risk management, forecasting and macro-financial analysis.
+
+Financial markets are characterized by structural changes, volatility clustering and time-varying relationships between economic variables. Classical linear regression models often assume constant parameters over time and may fail to capture these dynamic interactions. In particular, the relationship between financial market volatility and nominal interest rates may evolve across different economic regimes, crises and monetary policy environments.
+
+This project investigates the relationship between the monthly nominal interest rate in the Euro Area and a lagged volatility index (VIX) using both classical econometric methods and advanced state space models. The analysis builds on the state space methodology covered in the course laboratory sessions and extends it by using market volatility as the explanatory covariate instead of inflation.
+
+The empirical analysis is conducted using monthly data on the 3-month EURIBOR and the CBOE Volatility Index (VIX) over the period 1996–2026. A lagged specification of the volatility index is employed to reduce contemporaneous endogeneity and better represent predictive financial dynamics.
+
+The study proceeds progressively from simple static regression models toward increasingly flexible dynamic state space specifications. First, ordinary least squares regressions and rolling window analyses are estimated to examine the stability of the relationship between interest rates and market volatility. Subsequently, several state space models are implemented, including:
+
+* static regression models,
+* dynamic regression models,
+* local level models,
+* local trend models,
+* stationary state space models,
+* general state space models,
+* autoregressive coefficient specifications,
+* models with autocorrelated error structures.
+
+State space modeling provides a flexible framework for representing latent components, stochastic trends and time-varying coefficients through the Kalman filter and smoothing algorithms. These models are particularly useful in financial applications where structural instability and evolving market expectations are common.
+
+The primary objectives of this project are:
+
+1. To evaluate whether lagged financial market volatility influences nominal interest rates;
+2. To investigate whether the relationship between volatility and interest rates changes over time;
+3. To compare alternative state space specifications using likelihood-based criteria;
+4. To assess model adequacy through residual diagnostics and autocorrelation analysis;
+5. To generate forecasts of future EURIBOR dynamics using state space forecasting methods.
+
+The results of this analysis contribute to the understanding of dynamic financial relationships and demonstrate the advantages of state space methods in risk modeling and forecasting applications.
+
+# Table of Contents
+
+1. Introduction
+2. Data Collection and Preparation
+3. Classical Linear Regression
+4. Rolling Window Stability Analysis
+5. Static Regression Model with VIX
+6. Dynamic Regression Model with Respect to VIX
+7. Static Regression Model with VIX and Time
+8. Regression Model with Dynamic VIX and Static Time
+9. Local Level State Space Model
+10. Local Trend State Space Model
+11. Stationary State Space Model
+12. General State Space Model
+13. Autoregressive Coefficient for VIX Effect
+14. Autocorrelation in the Error Term
+15. Comprehensive Model Comparison
+16. Residual Diagnostics and ACF Analysis
+17. Forecasting and Prediction Intervals
+18. Backtesting and Forecast Evaluation
+19. Conclusion
+
+
+
+# 2. Data Collection and Preparation
+The empirical analysis is based on monthly observations of the 3-month EURIBOR interest rate and the CBOE Volatility Index (VIX). The EURIBOR rate is used as a proxy for short-term monetary conditions in the Euro Area, while the VIX index represents market uncertainty and financial volatility.
+
+To avoid contemporaneous endogeneity and simultaneity bias, a lagged specification of the VIX index is constructed:
+
+$$
+x_{t-1} = VIX_{t-1}
+$$
+
+The explanatory variable is standardized before estimation:
+
+$$
+z_t = \frac{x_t - \bar{x}}{s_x}
+$$
+
+where:
+
+$\bar{x}$ is the sample mean,
+$s_x$ is the sample standard deviation.
+
+The resulting time series objects are then prepared for econometric and state space analysis.
+
+```{r data-preparation, fig.height=10, fig.width=14}
+# Euro Area interest rate data fetching (EURIBOR 3-Month)
+I <- get_eurostat(id = "irt_st_m", filters = list(geo = "EA"))
+I <- I %>% filter(time >= as.Date("1996-01-01"), time < as.Date("2026-01-01"))
+
+Int3 <- I %>% filter(int_rt == "IRT_M3") %>% select(time, values)
+Int3 <- na.omit(Int3)
+
+rate_df <- data.frame(
+  ym = as.yearmon(Int3$time),
+  rate = as.numeric(Int3$values)
+)
+
+# VIX index data fetching
+getSymbols("^VIX", src = "yahoo", from = "1995-01-01", auto.assign = TRUE)
+vix_daily <- Cl(VIX)
+vix_daily <- na.locf(vix_daily)
+
+vix_monthly <- apply.monthly(vix_daily, mean)
+vix_df <- data.frame(
+  ym = as.yearmon(index(vix_monthly)),
+  vix = as.numeric(vix_monthly)
+)
+
+df <- merge(rate_df, vix_df, by = "ym")
+df <- df[order(df$ym), ]
+
+# Creating Lagged VIX to avoid endogeneity
+df$vix_lag <- c(NA, df$vix[-nrow(df)])
+df <- na.omit(df)
+
+# Data Preparation 
+y_vec <- df$rate
+vixlag <- as.numeric(scale(df$vix_lag))
+
+start_year <- as.numeric(format(as.Date(df$ym[1]), "%Y"))
+start_month <- as.numeric(format(as.Date(df$ym[1]), "%m"))
+
+y <- ts(y_vec, start = c(start_year, start_month), frequency = 12)
+
+time_trend <- seq(1, length(y))
+x_mat <- cbind(rep(1.0, length(y)), vixlag, time_trend)
+colnames(x_mat) <- c("Intercept", "VIX", "Time")
+par(mfrow=c(2,1), mar=c(4,4,2,1))
+plot(y, lwd=2, main="Monthly Euro Area Nominal Interest Rate", col="blue", ylab="EURIBOR 3M")
+plot(ts(vixlag, start=c(start_year, start_month), frequency=12), lwd=2, main="Lagged VIX Index (Scaled)", col="darkred", ylab="Standardized VIX")
+```
+
+# 3. Classical linear regression
+Classical linear regression provides the benchmark framework for evaluating the relationship between nominal interest rates and market volatility.
+
+The baseline specification is:
+
+$$
+y_t = \beta_0 + \beta_1 x_{t-1} + \varepsilon_t
+$$
+
+where:
+
+$y_t$ is the monthly EURIBOR rate,
+$x_{t-1}$ is the lagged VIX index,
+$\beta_0$ is the intercept,
+$\beta_1$ measures sensitivity to volatility,
+$\varepsilon_t \sim N(0,\sigma^2)$.
+
+A second specification introduces a deterministic time trend:
+
+$$
+y_t = \beta_0 + \beta_1 t + \varepsilon_t
+$$
+
+Finally, the full regression model combines both explanatory variables:
+
+$$
+y_t = \beta_0 + \beta_1 x_{t-1} + \beta_2 t + \varepsilon_t
+$$
+
+These models are estimated using Ordinary Least Squares (OLS).
+
+```{r linear-regression}
+
+# 1 Model: Relationship between Interest Rate and Regressor (VIX)
+m1 <- lm(y ~ x_mat[, 2])
+summary(m1)
+
+# 2 Model: Relationship between Interest rate and Time Trend
+m2 <- lm(y ~ x_mat[, 3])
+summary(m2)
+
+# 3 Model: Now consider both VIX and time
+m3 <- lm(y ~ x_mat[, 2] + x_mat[, 3])
+summary(m3)
+
+# Log-Likelihood 
+loglik_m1 <- logLik(m1)
+loglik_m2 <- logLik(m2)
+loglik_m3 <- logLik(m3)
+
+par(mfrow = c(1, 2))
+
+plot(x_mat[, 2], as.numeric(y), 
+     xlab = "Lagged VIX (Scaled)", ylab = "Interest Rate", 
+     main = "OLS: Interest rate vs Lagged VIX")
+abline(lm(y ~ x_mat[, 2]), col = "red", lwd = 2)
+
+plot(x_mat[, 3], as.numeric(y), 
+     xlab = "Time Trend", ylab = "Interest Rate", 
+     main = "OLS: Interest rate vs Time Trend")
+abline(lm(y ~ x_mat[, 3]), col = "blue", lwd = 2)
+```
+#
+The three OLS specifications provide different perspectives on the determinants of EURIBOR interest rates.
+
+The first model examines the relationship between the lagged VIX index and the interest rate. The estimated coefficient for the lagged volatility index is positive and statistically significant ($\hat{\beta}_1 = 0.308$, $p = 0.0017$), suggesting that higher financial market uncertainty is associated with higher short-term interest rates. However, the explanatory power of the model remains relatively low ($R^2 \approx 0.03$), indicating that volatility alone explains only a small fraction of interest rate dynamics.
+
+The second model introduces a deterministic time trend. The estimated trend coefficient is negative and highly significant, implying that EURIBOR rates exhibit a strong downward trend over the sample period. The explanatory power improves substantially ($R^2 \approx 0.39$), suggesting that long-run temporal dynamics are an important component of interest rate behavior.
+
+The third model combines both the lagged VIX index and the time trend. In this specification, the time trend remains strongly significant, while the VIX coefficient becomes statistically insignificant ($p = 0.213$). This result suggests that much of the explanatory power initially attributed to market volatility may instead reflect broader long-run movements in interest rates over time.
+
+Overall, the OLS analysis indicates that although financial volatility has some explanatory power, static regression models may not fully capture the evolving relationship between volatility and interest rates. These findings motivate the use of rolling regressions and dynamic state space models with time-varying coefficients.
+
+
+# 4. Rolling Window Stability Analysis
+
+Rolling regression analysis is used to evaluate parameter stability across different subperiods.
+
+$$
+y_t = \beta_{0,t} + \beta_{1,t}x_{t-1} + \varepsilon_t
+$$
+
+where coefficients are estimated repeatedly using moving windows.
+
+This approach provides evidence regarding:
+
+parameter instability,
+regime shifts,
+time-varying relationships.
+
+```{r rolling-window}
+par(mfrow = c(4, 4))
+par(mar = c(3, 3, 3, 3))
+
+mid <- round(seq(7, length(y) - 6, length.out = 16))  # 16 windows of 13 months spread over the whole sample
+
+for(i in 1:16) {
+  xi <- x_mat[(mid[i] - 6):(mid[i] + 6), 2]
+  yi <- y[(mid[i] - 6):(mid[i] + 6)]
+  
+  plot(xi, yi, xlab = "", ylim = range(y), xlim = range(x_mat[, 2]), main = "")
+  
+  abline(coef(lm(yi ~ xi)))
+}
+```
+
+<!-- TODO: check this interpretation after re-knitting (windows now cover the whole sample) -->
+#
+The rolling window regressions reveal substantial time variation in the relationship between the lagged VIX index and EURIBOR interest rates. The estimated regression lines differ considerably across rolling subperiods, indicating that the sensitivity of interest rates to financial market volatility is not constant over time.
+
+Several windows display strong negative relationships, while others exhibit weaker or even positive associations. This instability suggests the presence of structural changes, evolving monetary policy regimes and changing financial market conditions throughout the sample period.
+
+The results provide important evidence against the assumption of constant regression coefficients imposed by standard OLS models. In particular, the observed parameter instability supports the hypothesis that the impact of market volatility on interest rates evolves dynamically across time.
+
+These findings motivate the transition toward dynamic state space models, where regression coefficients are allowed to vary stochastically through the Kalman filtering framework.
+
+
+# 5. Static regression model with VIX 
+The static regression state space model extends classical regression into a latent variable framework while maintaining constant coefficients over time.
+
+Observation Equation
+
+$$
+Y_t = X_{t,1} + X_{t,2}VIX_{t-1} + v_t
+$$
+
+State Equation
+
+$$
+X_t = X_{t-1}
+$$
+
+where:
+
+$X_{t,1}$ is the intercept,
+$X_{t,2}$ is the constant VIX coefficient,
+$v_t \sim N(0,V)$.
+
+The state covariance matrix is restricted to zero:
+
+$$
+W = 0
+$$
+```{r static}
+library(dlm)
+
+build_static_reg <- function(par) {
+  dlm(FF = matrix(c(1, 1), nrow = 1, ncol = 2, byrow = TRUE),
+      GG = matrix(c(1, 0, 0, 1), nrow = 2, byrow = TRUE),
+      V = exp(par[1]),
+      W = diag(c(0, 0)),                  
+      m0 = c(0, 0),
+      C0 = diag(c(10^6, 10^6)),
+      JFF = matrix(c(0, 2), nrow = 1, ncol = 2, byrow = TRUE), 
+      X = as.matrix(x_mat))
+}
+
+fit_static_reg <- dlmMLE(y, 1, build = build_static_reg, hessian = TRUE)
+
+loglik_static_reg <- -fit_static_reg$value + log(sqrt(1 / (2 * pi))) * length(y)
+
+filtered_static_reg <- dlmFilter(y, mod = build_static_reg(fit_static_reg$par))
+smoothed_static_reg <- dlmSmooth(filtered_static_reg)
+residuals_static_reg <- residuals(filtered_static_reg, sd = FALSE)
+
+print(loglik_static_reg)
+
+sigma_val <- sqrt(exp(fit_static_reg$par[1]))
+print(sigma_val)
+
+print(tail(filtered_static_reg$m))
+
+final_coef <- tail(filtered_static_reg$m, 1)
+colnames(final_coef) <- c("(Intercept)", "VIX") 
+print(final_coef)
+
+print(head(smoothed_static_reg$s))
+
+```
+
+#
+The static regression state space model produces results that are highly consistent with the previous OLS estimation. The estimated intercept remains approximately constant at $\hat{\alpha} \approx 1.945$, while the coefficient associated with the lagged VIX variable is estimated at approximately $\hat{\beta} \approx 0.308$.
+
+The estimated observation variance parameter is relatively moderate ($\sigma \approx 1.845$), indicating the presence of non-negligible unexplained volatility in the EURIBOR series. Since the state covariance matrix is restricted to zero ($W = 0$), the coefficients remain constant throughout the entire sample period.
+
+The filtered and smoothed state estimates confirm this result, as both the intercept and the VIX coefficient exhibit almost no time variation across observations. This behavior is expected under a static regression state space specification.
+
+The log-likelihood value obtained from the model is:
+
+$$
+\log \mathcal{L} \approx -746.73
+$$
+
+which provides a benchmark for comparing more flexible dynamic state space specifications later in the analysis.
+
+Overall, the static regression model captures the average relationship between market volatility and interest rates reasonably well, but it does not account for structural changes or evolving financial regimes. This limitation motivates the transition toward dynamic regression models with time-varying coefficients.
+
+# 6. Dynamic regression model with respect to VIX 
+The VIX coefficient is allowed to evolve dynamically over time.
+
+Observation Equation
+
+$$
+Y_t = \alpha_t + \beta_tVIX_{t-1} + v_t
+$$
+
+State Equations
+
+$$
+\alpha_t = \alpha_{t-1}
+$$
+
+$$
+\beta_t = \beta_{t-1} + w_t
+$$
+
+where:
+
+$\alpha_t$ is the intercept,
+$\beta_t$ is the time-varying coefficient,
+$w_t \sim N(0,W)$.
+
+Kalman filtering and smoothing are used to estimate latent states recursively.
+
+```{r dynamic}
+library(dlm)
+
+build_dynamic_reg <- function(par) {
+  dlm(FF = matrix(c(1, 1), nrow = 1, ncol = 2, byrow = TRUE),
+      GG = matrix(c(1, 0, 0, 1), nrow = 2, byrow = TRUE),
+      V = exp(par[1]),
+      W = diag(c(0, exp(par[2]))),         
+      m0 = c(0, 0),
+      C0 = diag(c(10^6, 10^6)),
+      JFF = matrix(c(1, 2), nrow = 1, ncol = 2, byrow = TRUE), 
+      X = as.matrix(x_mat))
+}
+
+fit_dynamic_reg <- dlmMLE(y, c(rep(1, 2)), build = build_dynamic_reg, hessian = TRUE)
+
+loglik_dynamic_reg <- -fit_dynamic_reg$value + log(sqrt(1 / (2 * pi))) * length(y)
+
+filtered_dynamic_reg <- dlmFilter(y, mod = build_dynamic_reg(fit_dynamic_reg$par))
+smoothed_dynamic_reg <- dlmSmooth(filtered_dynamic_reg)
+residuals_dynamic_reg <- residuals(filtered_dynamic_reg, sd = FALSE)
+
+mu_dynamic_reg <- dropFirst(smoothed_dynamic_reg$s[, 1])    
+slope_dynamic_reg <- dropFirst(smoothed_dynamic_reg$s[, 2]) 
+
+dynamic_fitted_values <- c()
+for (i in 1:length(y)) {
+  dynamic_fitted_values[i] <- mu_dynamic_reg[i] + slope_dynamic_reg[i] * x_mat[i, 2]
+}
+
+par(mfrow = c(2, 2))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), lwd = 3,
+     ylab = "EURIBOR", xlab = "Time", main = "Actual vs. Dynamic DLM Fit")
+lines(ts(dynamic_fitted_values, start = c(start_year, start_month), frequency = 12), col = "red", lwd = 2)
+
+plot(ts(mu_dynamic_reg, start = c(start_year, start_month), frequency = 12), 
+     ylab = "", xlab = "Time", main = "X_{t,1} (Static Intercept)", ylim = c(-3, 3))
+abline(h = 0, lty = 2, col = "gray")
+
+plot(ts(slope_dynamic_reg, start = c(start_year, start_month), frequency = 12), 
+     ylab = "", xlab = "Time", main = "X_{t,2} (Dynamic VIX Slope)")
+abline(h = 0, lty = 2, col = "gray")
+
+plot(ts(residuals_dynamic_reg, start = c(start_year, start_month), frequency = 12), 
+     ylab = "Residuals", xlab = "Time", main = "Model Residuals")
+abline(h = 0, col = "darkgray", lty = 2)
+```
+
+#
+Allowing the VIX coefficient to vary over time improves the fit substantially: the log-likelihood rises from about $-746.7$ for the static VIX model to about $-659.3$.
+
+The intercept stays constant at about 2, while the smoothed VIX slope changes sign several times. It starts strongly negative in the late 1990s, turns positive around 2000–2002, stays close to zero before the Global Financial Crisis, is positive (around +2) during the low-rate period of 2012–2020 and turns negative again after 2021.
+
+The fitted values follow the broad movements of EURIBOR. However, because the fit equals intercept + slope × VIX, spikes in the VIX produce spikes in the fitted rate that are not present in the data, and the one-step-ahead residuals show large negative errors between 2010 and 2021.
+
+A constant intercept is therefore too restrictive: the level of interest rates itself moves over time. This motivates adding a time trend (Sections 7–8) and latent level and trend components (Sections 9–12).
+
+
+# 7. Static regression model with VIX and Time
+This specification incorporates both the lagged VIX index and a deterministic time trend.
+
+Observation Equation
+
+$$
+Y_t = X_{t,1} + X_{t,2}VIX_{t-1} + X_{t,3}t + v_t
+$$
+
+State Equation
+
+$$
+X_t = X_{t-1}
+$$
+
+All coefficients remain constant through time because:
+
+$$
+W = 0
+$$
+```{r static-time}
+library(dlm)
+
+build_static_vix_time <- function(par) {
+  dlm(FF = matrix(c(1, 1, 1), nrow = 1, ncol = 3, byrow = TRUE),
+      GG = matrix(c(1,0,0,  0,1,0,  0,0,1), nrow = 3, byrow = TRUE),
+      V = exp(par[1]),
+      W = diag(c(0, 0, 0)),              
+      m0 = c(0, 0, 0),
+      C0 = diag(c(10^6, 10^6, 10^6)),
+      JFF = matrix(c(0, 2, 3), nrow = 1, ncol = 3, byrow = TRUE), 
+      X = as.matrix(x_mat))
+}
+
+fit_static_vix_time <- dlmMLE(y, 0, build = build_static_vix_time, hessian = TRUE)
+
+loglik_static_vix_time <- -fit_static_vix_time$value + log(sqrt(1 / (2 * pi))) * length(y)
+loglik_static_vix_time
+
+filtered_static_vix_time <- dlmFilter(y, mod = build_static_vix_time(fit_static_vix_time$par))
+
+tail(filtered_static_vix_time$m)
+
+coef(m3) 
+
+smoothed_static_vix_time <- dlmSmooth(filtered_static_vix_time)
+
+head(smoothed_static_vix_time$s)
+```
+
+#
+The static regression state space model with both the lagged VIX index and the deterministic time trend provides a substantially improved fit relative to the previous static specification.
+
+The estimated coefficients remain approximately constant over the sample period, with the filtered and smoothed estimates converging to stable values:
+
+$$
+\hat{\alpha} \approx 3.94
+$$
+
+$$
+\hat{\beta}_{VIX} \approx 0.098
+$$
+
+$$
+\hat{\beta}_{time} \approx -0.011
+$$
+
+The positive coefficient associated with the lagged VIX variable suggests that increases in market volatility are associated with slightly higher short-term interest rates. However, the estimated effect is considerably smaller than in the simple OLS specification once the deterministic time trend is included.
+
+The negative time trend coefficient indicates a persistent long-run downward movement in EURIBOR rates throughout the sample period. Economically, this result is consistent with the prolonged decline in Euro Area interest rates driven by accommodative monetary policy and low inflation environments.
+
+The filtered and smoothed state estimates exhibit almost no time variation, confirming that the model behaves as a static regression state space specification with fixed coefficients.
+
+The model achieves a substantially improved log-likelihood value:
+
+$$
+\log \mathcal{L} \approx -676.18
+$$
+
+which represents a considerable improvement relative to the simpler static regression model without the time trend.
+
+Overall, the inclusion of the deterministic trend significantly enhances model performance, suggesting that long-run temporal dynamics play an important role in explaining EURIBOR movements. Nevertheless, the assumption of constant coefficients may still be restrictive, motivating the use of dynamic regression specifications with time-varying parameters.
+
+
+# 8. Regression model with Dynamic VIX and Static Time
+In this specification, the VIX coefficient evolves dynamically while the time trend remains fixed.
+
+Observation Equation
+
+$$
+Y_t = \alpha_t + \beta_tVIX_{t-1} + \gamma t + v_t
+$$
+
+State Equations
+
+$$
+\alpha_t = \alpha_{t-1}
+$$
+
+$$
+\beta_t = \beta_{t-1} + w_t
+$$
+
+$$
+\gamma_t = \gamma
+$$
+
+```{r dynamic-time}
+library(dlm)
+
+build_dynamic_vix_static_time <- function(par) {
+  dlm(FF = matrix(c(1, 1, 1), nrow = 1, ncol = 3, byrow = TRUE),
+      GG = matrix(c(1,0,0,  0,1,0,  0,0,1), nrow = 3, byrow = TRUE),
+      V = exp(par[1]),
+      W = diag(c(0, exp(par[2]), 0)),     
+      m0 = c(0, 0, 0),
+      C0 = diag(c(10^6, 10^6, 10^6)),
+      JFF = matrix(c(0, 2, 3), nrow = 1, ncol = 3, byrow = TRUE), 
+      X = as.matrix(x_mat))
+}
+
+fit_dynamic_vix_static_time <- dlmMLE(y, c(0, 0), build = build_dynamic_vix_static_time, hessian = TRUE)
+
+loglik_dynamic_vix_static_time <- -fit_dynamic_vix_static_time$value + log(sqrt(1 / (2 * pi))) * length(y)
+
+filtered_dynamic_vix_static_time <- dlmFilter(y, mod = build_dynamic_vix_static_time(fit_dynamic_vix_static_time$par))
+smoothed_dynamic_vix_static_time <- dlmSmooth(filtered_dynamic_vix_static_time)
+residuals_dynamic_vix_static_time <- residuals(filtered_dynamic_vix_static_time, sd = FALSE)
+
+mu_dynamic_vix_static_time     <- dropFirst(smoothed_dynamic_vix_static_time$s[, 1]) 
+slope1_dynamic_vix_static_time <- dropFirst(smoothed_dynamic_vix_static_time$s[, 2]) 
+slope2_dynamic_vix_static_time <- dropFirst(smoothed_dynamic_vix_static_time$s[, 3]) 
+
+reg_dynamic_vix_static_time <- c()
+for (i in 1:length(y)) {
+  reg_dynamic_vix_static_time[i] <- mu_dynamic_vix_static_time[i] + 
+                                    slope1_dynamic_vix_static_time[i] * x_mat[i, 2] + 
+                                    slope2_dynamic_vix_static_time[i] * x_mat[i, 3]
+}
+
+par(mfrow = c(2, 2))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), lwd = 3, 
+     ylab = "y (EURIBOR)", xlab = "Time", main = "Actual vs. Dynamic Model Fit")
+lines(ts(reg_dynamic_vix_static_time, start = c(start_year, start_month), frequency = 12), col = 2, lwd = 2)
+
+plot(ts(slope2_dynamic_vix_static_time, start = c(start_year, start_month), frequency = 12), 
+     ylab = "Time Trend Slope", xlab = "Time", main = "X_{t,3} Static Time Trend Coefficient", ylim = c(-0.1, 0.1))
+abline(h = 0, lty = 2)
+
+plot(ts(slope1_dynamic_vix_static_time, start = c(start_year, start_month), frequency = 12), 
+     ylab = "VIX Dynamic Slope", xlab = "Time", main = "X_{t,2} Dynamic VIX Slope Coefficient")
+abline(h = 0, lty = 2)
+
+plot(ts(residuals_dynamic_vix_static_time, start = c(start_year, start_month), frequency = 12), 
+     ylab = "Residuals", xlab = "Time", main = "Model Residuals")
+abline(h = 0, col = "gray", lty = 2)
+```
+
+
+#
+The dynamic regression model with a time-varying VIX coefficient and a static deterministic time trend provides substantially greater flexibility than the previous static specifications.
+
+The fitted values track the actual EURIBOR series reasonably well, particularly during periods of gradual interest rate movements. However, larger deviations are observed during episodes of financial stress and abrupt market adjustments, indicating increased volatility and potential structural instability in the data.
+
+The estimated time trend coefficient remains essentially constant and negative throughout the sample period, confirming the existence of a persistent long-run downward trend in Euro Area interest rates. This result is economically consistent with the prolonged accommodative monetary policy environment observed after the Global Financial Crisis and during the low-inflation period in the Euro Area.
+
+In contrast, the dynamic VIX coefficient exhibits substantial time variation. The estimated coefficient fluctuates considerably across subperiods and occasionally changes sign, indicating that the relationship between market volatility and interest rates is unstable over time.
+
+Several periods display strong positive sensitivity of interest rates to volatility, while other periods exhibit negative or near-zero relationships. This behavior suggests that financial uncertainty affects monetary conditions differently across alternative economic and policy regimes.
+
+The residual series is centered around zero for most of the sample period, indicating that the model captures an important share of the underlying dynamics. Nevertheless, periods of elevated residual volatility remain visible during major financial disruptions, particularly around crisis episodes and sharp monetary adjustments.
+
+Overall, the results strongly support the hypothesis of time-varying relationships between market volatility and interest rates. Compared with static regression models, the dynamic specification provides a more realistic representation of evolving financial market behavior and changing macroeconomic conditions.
+
+
+# 9. Local Level State Space Model
+The local level model assumes that the observed series fluctuates around a latent stochastic level.
+
+Observation Equation
+
+$$
+Y_t = \mu_t + v_t
+$$
+
+State Equation
+
+$$
+\mu_t = \mu_{t-1} + w_t
+$$
+
+where:
+
+$\mu_t$ is the latent level,
+$v_t \sim N(0,V)$,
+$w_t \sim N(0,W)$.
+
+```{r local-level}
+library(dlm)
+fn <- function(par) {
+  dlm(FF=1,
+      GG=1,
+      V=exp(par[1]),
+      W=exp(c(par[2])),
+      m0=c(0),
+      C0=exp(c(par[3]))
+  )
+}
+fit <- dlmMLE(y, rep(1,3), build = fn, hessian = TRUE)
+sqrt(exp(fit$par))
+
+-fit$value+log(sqrt(1/(2*pi)))*length(y) 
+
+loglik_lvl <- -fit$value + log(sqrt(1/(2*pi))) * length(y)
+
+filtered <- dlmFilter(y, mod = fn(fit$par))
+names(filtered)
+
+head(filtered$m)
+tail(filtered$m)
+length(y)
+length(filtered$m)
+
+head(filtered$a)
+tail(filtered$a)
+length(filtered$a)
+
+head(filtered$f)
+tail(filtered$f)
+length(filtered$f)
+
+resids <- residuals(filtered, sd = FALSE)
+sum(resids^2)
+
+smoothed=dlmSmooth(filtered)
+mu=dropFirst(smoothed$s)
+par(mfrow=c(1,2))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), main = "Actual vs Smoothed")
+lines(ts(mu,start = c(start_year, start_month), frequency = 12))
+abline(h=0)
+
+plot(ts(resids,start = c(start_year, start_month), frequency = 12),main="Residuals")
+abline(h=0)
+```
+
+#
+The local level state space model captures the EURIBOR series as a stochastic latent level evolving through time. Unlike the previous regression-based specifications, this model does not explicitly include explanatory variables such as the VIX index or the deterministic time trend. Instead, the entire dynamics of the series are represented through an unobserved state component estimated recursively via the Kalman filter.
+
+The estimated log-likelihood value is:
+
+$$
+\log \mathcal{L} \approx 173.28
+$$
+
+which indicates that the local level specification provides a reasonable representation of the underlying interest rate dynamics.
+
+The filtered state estimates show a substantial decline in the latent level over time. In the early part of the sample, the estimated state remains around values above 5, while toward the end of the sample period the latent level converges to values close to 2. This result reflects the long-run downward movement in Euro Area interest rates over the last decades.
+
+The smoothed state estimates closely track the observed EURIBOR series, indicating that the local level component captures a large share of the underlying variation in interest rates. The fitted trajectory reproduces the major long-run movements of the series relatively well.
+
+The residual plot suggests that most residuals fluctuate around zero, which is consistent with an adequately specified latent level process. However, several periods of elevated volatility and large residual spikes remain visible, particularly during major financial stress episodes such as the Global Financial Crisis and the sharp monetary policy adjustments observed after 2022.
+
+The sum of squared residuals remains relatively moderate, suggesting that the model captures the dominant stochastic structure of the series despite its simplicity.
+
+Overall, the local level model provides a parsimonious representation of EURIBOR dynamics by modeling the interest rate as a stochastic evolving level. Nevertheless, the absence of explanatory variables and stochastic trend components may limit the model’s ability to capture more complex macro-financial dynamics. This motivates the transition toward local trend and more general state space specifications.
+
+
+# 10. Local Trend State Space Model
+The local trend model introduces a stochastic slope component.
+
+Observation Equation
+
+$$
+Y_t = \mu_t + v_t
+$$
+
+State Equations
+
+$$
+\mu_t = \mu_{t-1} + \delta_{t-1} + w_{1,t}
+$$
+
+$$
+\delta_t = \delta_{t-1} + w_{2,t}
+$$
+
+where:
+
+$\mu_t$ is the latent level,
+$\delta_t$ is the stochastic trend,
+$w_{1,t}, w_{2,t} \sim N(0,W)$.
+
+```{r local-trend}
+library(dlm)
+
+fn_trend <- function(par) {
+  dlm(FF = matrix(c(1, 0), nrow = 1, ncol = 2, byrow = TRUE),
+      GG = matrix(c(1, 1, 0, 1), nrow = 2, ncol = 2, byrow = TRUE),
+      V = exp(par[1]),
+      W = diag(exp(c(par[2], par[3]))),
+      m0 = c(0, 0),
+      C0 = diag(exp(c(par[4], par[5]))))
+}
+
+fit_trend <- dlmMLE(y, c(0, 0, 0, 5, 5), build = fn_trend, hessian = TRUE)
+
+sqrt(exp(fit_trend$par))
+
+loglik_trd <- -fit_trend$value + log(sqrt(1/(2*pi))) * length(y)
+
+filtered_trend <- dlmFilter(y, mod = fn_trend(fit_trend$par))
+smoothed_trend <- dlmSmooth(filtered_trend)
+
+mu <- dropFirst(smoothed_trend$s) 
+resids <- residuals(filtered_trend, sd = FALSE)
+
+par(mfrow = c(1, 3))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), main = "Actual vs Level")
+lines(ts(mu[,1], start = c(start_year, start_month), frequency = 12))
+abline(h = 0)
+
+plot(ts(mu[,2], start = c(start_year, start_month), frequency = 12), main = "Slope (Trend)", ylab = "Slope")
+abline(h = 0)
+
+plot(ts(resids, start = c(start_year, start_month), frequency = 12), main = "Residuals", ylim = c(-5, 5))
+abline(h = 0)
+```
+
+#
+The local trend state space model extends the previous local level specification by introducing a stochastic slope component that evolves dynamically through time. This allows the model to capture both changes in the underlying level of EURIBOR and variations in the long-run trend structure.
+
+The estimated variance parameters suggest that the stochastic trend component contributes meaningfully to the evolution of the interest rate process. In particular, the non-zero state variances indicate that both the latent level and the slope are allowed to vary over time rather than remaining fixed.
+
+The smoothed level estimates closely track the observed EURIBOR series and successfully reproduce the major long-run movements in interest rates across the sample period. The model captures the persistent decline in Euro Area interest rates after the Global Financial Crisis, the prolonged low-interest-rate environment during the 2010s, and the subsequent increase observed after 2022.
+
+The estimated stochastic slope component exhibits substantial variation over time. Several periods display negative slope values, indicating persistent downward movements in interest rates, while other periods show positive slope values associated with tightening monetary conditions and rising interest rates.
+
+The most pronounced slope fluctuations occur during periods of financial stress and monetary policy transitions, suggesting that the trend dynamics of EURIBOR are highly regime-dependent.
+
+The residual series remains centered around zero for most of the sample period, indicating that the local trend specification captures a significant share of the underlying dynamics. However, several large residual spikes remain visible during crisis periods and abrupt market adjustments, reflecting temporary deviations that are difficult to explain through smooth latent trends alone.
+
+Compared with the simpler local level specification, the local trend model provides a more flexible representation of EURIBOR dynamics by allowing both the level and the slope to evolve stochastically over time. This flexibility improves the model’s ability to capture structural changes and evolving macro-financial conditions in the Euro Area.
+
+
+# 11. Stationary state space model 
+A stationary autoregressive state process is introduced to capture mean reversion.
+
+State Equation
+
+$$
+X_t = \rho X_{t-1} + w_t
+$$
+
+where:
+
+$$
+|\rho| < 1
+$$
+
+ensures stationarity.
+
+```{r stationary}
+library(dlm)
+
+fn <- function(par) {
+  dlm(FF = 1,
+      GG = par[4],             
+      V = exp(par[1]),
+      W = exp(par[2]),
+      m0 = 0,
+      C0 = exp(par[3]))        
+}
+
+fit <- dlmMLE(y, rep(1, 4), build = fn, hessian = TRUE)
+
+loglik_stat_model <- -fit$value + log(sqrt(1/(2*pi))) * length(y)
+
+c(sqrt(exp(fit$par[1:3])), fit$par[4])
+
+filtered <- dlmFilter(y, mod = fn(fit$par))
+smoothed <- dlmSmooth(filtered)
+
+mu <- dropFirst(smoothed$s)
+resids <- residuals(filtered, sd = FALSE)
+
+par(mfrow = c(1, 2))
+plot(ts(y, start = c(start_year, start_month), frequency = 12), main = "Actual vs Stationary")
+lines(ts(mu, start = c(start_year, start_month), frequency = 12))
+
+plot(ts(resids, start = c(start_year, start_month), frequency = 12), main = "Residuals")
+abline(h = 0)
+```
+
+#
+The stationary state space model extends the previous specifications by imposing a stationary autoregressive structure on the latent state process. Unlike the local level and local trend models, the stationary specification assumes that shocks to the latent state gradually dissipate over time and the process fluctuates around a long-run equilibrium.
+
+The estimated autoregressive coefficient is:
+
+$$
+\hat{\rho} \approx 0.993
+$$
+
+which is very close to unity. This result indicates an extremely persistent latent process, suggesting that EURIBOR dynamics exhibit strong serial dependence and slow mean reversion.
+
+Although the estimated process remains technically stationary since:
+
+$$
+|\rho| < 1
+$$
+
+the value being so close to one implies behavior that resembles a near-unit-root process. Economically, this reflects the high persistence typically observed in interest rate series and monetary policy dynamics.
+
+The fitted series closely tracks the long-run movements in EURIBOR, capturing both the prolonged decline in Euro Area interest rates and the subsequent recovery after 2022. The stationary specification therefore provides a reasonable representation of the persistent behavior observed in the data.
+
+The residual series fluctuates around zero for most of the sample period, indicating that the model captures a substantial portion of the underlying stochastic dynamics. However, several large residual spikes remain visible during crisis periods and abrupt monetary policy changes, suggesting that certain short-run fluctuations are not fully explained by the stationary latent process alone.
+
+The estimated state variance remains relatively moderate, while the observation variance is very small, implying that most of the variation in EURIBOR is explained through the latent autoregressive state component rather than observation noise.
+
+Overall, the stationary state space model provides a parsimonious framework for modeling persistent interest rate dynamics with mean-reverting behavior. Nevertheless, the estimated persistence parameter being extremely close to one suggests that more flexible nonstationary or time-varying specifications may better capture the evolving structure of financial market dynamics.
+
+
+# 12. General state space model
+The general state space model introduces unrestricted latent dynamics.
+
+Observation Equation
+
+$$
+Y_t = F_tX_t + v_t
+$$
+
+State Equation
+
+$$
+X_t = G_tX_{t-1} + w_t
+$$
+
+where:
+
+$F_t$ is the observation matrix,
+$G_t$ is the transition matrix,
+$X_t$ is the latent state vector.
+
+```{r general}
+library(dlm)
+
+fn_last <- function(par) {
+  dlm(FF = matrix(c(1, 0), nrow = 1, ncol = 2, byrow = TRUE),
+      GG = matrix(c(par[6], par[7], 0, par[8]), nrow = 2, ncol = 2, byrow = TRUE),
+      V = exp(par[1]),
+      W = diag(exp(c(par[2], par[3]))),
+      m0 = c(0, 0),
+      C0 = diag(exp(c(par[4], par[5]))))
+}
+
+fit4 <- dlmMLE(y, c(rep(3, 5), rep(1, 3)), build = fn_last, hessian = TRUE)
+
+loglik_general <- -fit4$value + log(sqrt(1/(2*pi))) * length(y)
+
+filtered_last <- dlmFilter(y, mod = fn_last(fit4$par))
+smoothed_last <- dlmSmooth(filtered_last)
+
+mu_last <- dropFirst(smoothed_last$s)
+resids_last <- residuals(filtered_last, sd = FALSE)
+
+par(mfrow = c(1, 3))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), main = "Actual vs Smoothed")
+lines(ts(mu_last[,1], start = c(start_year, start_month), frequency = 12))
+abline(h = 0)
+
+plot(ts(mu_last[,2], start = c(start_year, start_month), frequency = 12), main = "Second Component")
+
+plot(ts(resids_last, start = c(start_year, start_month), frequency = 12), main = "Residuals")
+abline(h = 0)
+```
+
+#
+The general state space model provides the most flexible specification among all previously estimated models. Unlike the local level, local trend and stationary models, the general state space framework allows multiple latent components and unrestricted transition dynamics to evolve simultaneously through time.
+
+The smoothed estimates closely track the observed EURIBOR series and successfully reproduce the major long-run fluctuations in Euro Area interest rates. The fitted trajectory captures the persistent decline in interest rates after the Global Financial Crisis, the prolonged low-rate environment during the 2010s and the sharp increase observed after 2022.
+
+The second latent component exhibits substantial variability throughout the sample period. In several subperiods, the component displays large positive and negative fluctuations, suggesting the presence of additional stochastic dynamics not fully captured by simpler specifications.
+
+Economically, the second component may represent:
+- hidden cyclical dynamics,
+- temporary monetary policy shocks,
+- latent financial market disturbances,
+- unobserved macro-financial factors.
+
+The magnitude of the fluctuations increases considerably during crisis periods, indicating that latent financial conditions become substantially more volatile during episodes of market stress and monetary instability.
+
+The residual series remains centered around zero for most of the sample period, suggesting that the model captures a substantial portion of the underlying stochastic structure of the EURIBOR process. Compared with simpler specifications, the residual volatility appears more stable overall, although several large spikes remain visible during major financial disruptions.
+
+The residual behavior indicates that the general state space model improves the representation of underlying dynamics but still cannot fully eliminate abrupt market shocks and temporary structural breaks.
+
+Overall, the general state space specification provides the highest degree of flexibility and captures complex latent dynamics more effectively than the previous models. The results suggest that EURIBOR dynamics are driven not only by observable variables and smooth stochastic trends, but also by hidden latent processes that evolve over time in response to changing macroeconomic and financial conditions.
+
+
+# 13. Autoregressive Coefficient for VIX Effect
+This specification introduces persistence into the VIX coefficient.
+
+State Equation
+
+$$
+\beta_t = \phi \beta_{t-1} + w_t
+$$
+
+where:
+
+$\phi$ measures persistence,
+$|\phi| < 1$ ensures stability.
+
+The autoregressive structure allows the effect of market volatility on interest rates to display persistence across time.
+
+```{r autoregressive-effect}
+fn_vix <- function(par) {
+  dlm(FF = matrix(c(1, 1, 1), nrow = 1, ncol = 3, byrow = TRUE),
+      GG = matrix(c(1, 0, 0, 0, par[1], 0, 0, 0, 1), nrow = 3, ncol = 3, byrow = TRUE),
+      V = exp(par[2]),
+      W = diag(c(0, exp(par[3]), 0)),
+      m0 = c(0, 0, 0),
+      C0 = diag(c(1e6, 1e6, 1e6)),
+      JFF = matrix(c(1, 2, 3), nrow = 1, ncol = 3, byrow = TRUE),
+      X = as.matrix(x_mat)) 
+}
+
+fit_vix <- dlmMLE(y, c(rep(0, 3)), build = fn_vix, hessian = TRUE)
+
+loglik_autoreg <- -fit_vix$value + log(sqrt(1/(2*pi))) * length(y)
+
+filtered_vix <- dlmFilter(y, mod = fn_vix(fit_vix$par))
+smoothed_vix <- dlmSmooth(filtered_vix)
+
+mu <- dropFirst(smoothed_vix$s[, 1])
+slope1 <- dropFirst(smoothed_vix$s[, 2])
+slope2 <- dropFirst(smoothed_vix$s[, 3])
+
+reg <- mu + slope1 * x_mat[, 2] + slope2 * x_mat[, 3]
+
+par(mfrow = c(2, 2))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), lwd = 3,
+     ylab = "EURIBOR", xlab = "Time", main = "Actual vs. Dynamic DLM Fit")
+lines(ts(reg, start = c(start_year, start_month), frequency = 12), col = "red", lwd = 2)
+
+plot(ts(mu, start = c(start_year, start_month), frequency = 12), 
+     ylab = "", xlab = "Time", main = "X_{t,1} (Static Intercept)", ylim = c(-3, 3))
+abline(h = 0, lty = 2, col = "gray")
+
+plot(ts(slope1, start = c(start_year, start_month), frequency = 12), 
+     ylab = "", xlab = "Time", main = "X_{t,2} (Dynamic VIX Slope)")
+abline(h = 0, lty = 2, col = "gray")
+
+plot(ts(residuals(filtered_vix, sd = FALSE), start = c(start_year, start_month), frequency = 12), 
+     ylab = "Residuals", xlab = "Time", main = "Model Residuals")
+abline(h = 0, col = "darkgray", lty = 2)
+```
+
+<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
+#
+The dynamic regression model with an autoregressive coefficient for the VIX effect introduces an additional layer of persistence into the time-varying relationship between market volatility and EURIBOR interest rates.
+
+The fitted series captures the broad movements of the observed EURIBOR dynamics reasonably well, although deviations between the fitted and actual series remain visible during periods of elevated market turbulence and abrupt monetary policy adjustments.
+
+The intercept component remains essentially constant throughout the sample period, indicating that the long-run baseline level of the model is relatively stable. In contrast, the autoregressive VIX coefficient exhibits substantial time variation and persistence.
+
+The estimated dynamic VIX slope displays pronounced fluctuations across different economic regimes. During certain subperiods, the coefficient becomes strongly positive, indicating that increases in market volatility are associated with higher short-term interest rates. In other periods, the coefficient declines sharply and even becomes negative, suggesting changing transmission mechanisms between financial uncertainty and monetary conditions.
+
+The autoregressive structure introduces persistence into the coefficient dynamics, implying that shocks to the volatility sensitivity parameter gradually dissipate over time rather than disappearing immediately. This behavior is economically plausible because financial market expectations and monetary policy responses often evolve gradually across business cycles and crisis periods.
+
+The residual series remains centered around zero for most of the sample period, indicating that the model captures an important portion of the underlying EURIBOR dynamics. Residual volatility appears substantially larger during the earlier years of the sample and during major financial disruptions, while the post-2010 period exhibits relatively more stable residual behavior.
+
+Compared with the simpler dynamic regression specification, the autoregressive coefficient model provides a more realistic representation of persistent time-varying financial relationships. The results suggest that the effect of market volatility on interest rates is not only dynamic, but also highly persistent across time, reflecting evolving macro-financial conditions and changing monetary policy environments.
+
+
+
+# 14. Autocorrelation in the Error Term
+Financial time series frequently exhibit serial correlation in residual components. To account for this feature, an autocorrelated error structure is introduced.
+
+Error Process
+
+$$
+u_t = \rho u_{t-1} + \varepsilon_t
+$$
+
+where:
+
+$\rho$ measures persistence,
+$\varepsilon_t \sim N(0,\sigma^2)$
+
+This extension improves model flexibility and captures remaining serial dependence not explained by the state equations.
+
+```{r autocorrelation}
+fn_auto <- function(par) {
+  par <- pmin(pmax(par, -10), 10)
+  
+  dlm(FF = matrix(c(1, 1, 1, 1), nrow = 1, ncol = 4, byrow = TRUE),
+      GG = matrix(c(1, 0, 0, 0,
+                    0, par[1], 0, 0,
+                    0, 0, 1, 0,
+                    0, 0, 0, par[4]), nrow = 4, ncol = 4, byrow = TRUE),
+      V = exp(par[2]),
+      W = diag(c(0, exp(par[3]), 0, exp(par[5]))),
+      m0 = c(0, 0, 0, 0),
+      C0 = diag(c(1e6, 1e6, 1e6, 10)),
+      JFF = matrix(c(1, 2, 3, 0), nrow = 1, ncol = 4, byrow = TRUE),
+      X = as.matrix(x_mat))
+}
+
+fit_auto <- dlmMLE(y, c(rep(0.1, 5)), build = fn_auto, hessian = TRUE)
+
+loglik_autocor <- -fit_auto$value + log(sqrt(1/(2*pi))) * length(y)
+
+filtered_auto <- dlmFilter(y, mod = fn_auto(fit_auto$par))
+smoothed_auto <- dlmSmooth(filtered_auto)
+resids <- residuals(filtered_auto, sd = FALSE)
+
+mu <- dropFirst(smoothed_auto$s[, 1])
+slope1 <- dropFirst(smoothed_auto$s[, 2])
+slope2 <- dropFirst(smoothed_auto$s[, 3])
+
+reg <- mu + slope1 * x_mat[, 2] + slope2 * x_mat[, 3]
+
+par(mfrow = c(2, 2))
+
+plot(ts(y, start = c(start_year, start_month), frequency = 12), lwd = 3, 
+     main = "Actual vs. Model", ylab = "EURIBOR")
+lines(ts(reg, start = c(start_year, start_month), frequency = 12), col = "red", lwd = 2)
+
+plot(ts(slope2, start = c(start_year, start_month), frequency = 12), 
+     main = "X_{t,3} Static time intercept", ylab = "", ylim = c(-0.1, 0.1))
+abline(h = 0, lty = 2, col = "gray")
+
+plot(ts(slope1, start = c(start_year, start_month), frequency = 12), 
+     main = "X_{t,2} Dynamic Vix slope", ylab = "")
+abline(h = 0, lty = 2, col = "gray")
+
+plot(ts(resids, start = c(start_year, start_month), frequency = 12),main = "Model Residuals", ylab = "")
+abline(h = 0, lty = 2, col = "gray")
+```
+
+<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
+#
+The state space model with autocorrelation in the error term extends the previous specifications by explicitly modeling serial dependence in the residual process. This approach allows the model to capture persistent short-run dynamics that are not fully explained by the latent state structure alone.
+
+The fitted values, however, appear substantially smoother than the observed EURIBOR series and fail to track several major fluctuations in the data. In particular, the model underestimates the magnitude of long-run interest rate movements and produces fitted values that remain relatively close to zero for much of the sample period.
+
+The dynamic VIX coefficient remains very close to zero throughout the sample period, suggesting that once autocorrelation in the residual component is introduced, the explanatory contribution of the VIX variable becomes relatively weak. The estimated coefficient exhibits only minor fluctuations and displays considerably less variability compared with the previous dynamic regression specifications.
+
+The static time component remains essentially constant over the entire sample period, confirming that the deterministic trend effect is fixed within the model structure.
+
+The residual series is generally centered around zero and appears substantially more stable after accounting for autocorrelation. Most residual fluctuations remain relatively small, although several isolated spikes continue to appear during periods of severe market stress and abrupt monetary policy adjustments.
+
+Economically, the results suggest that a considerable portion of EURIBOR persistence may be absorbed by the autocorrelated error structure rather than by the explanatory variables or latent stochastic states. This indicates that serial dependence is an important feature of interest rate dynamics.
+
+However, the relatively weak fitted performance and the near-zero dynamic VIX coefficient imply that the model may over-attribute variation to the autocorrelated residual component, thereby reducing the explanatory role of observable financial variables.
+
+Overall, the autocorrelated error specification improves the treatment of residual persistence but appears less effective in capturing the broader long-run dynamics of EURIBOR compared with the more flexible dynamic state space models estimated previously.
+
+
+
+# 15. Comprehensive Model Comparison
+Models are compared using information criteria.
+
+Akaike Information Criterion
+
+$$
+AIC = 2k - 2\log(\mathcal{L})
+$$
+
+Bayesian Information Criterion
+
+$$
+BIC = k\log(n) - 2\log(\mathcal{L})
+$$
+
+where:
+
+$k$ is the number of parameters,
+$n$ is the sample size,
+$\mathcal{L}$ is the likelihood function.
+
+Lower AIC and BIC values indicate superior model performance after accounting for model complexity
+
+```{r mode-comparison}
+library(knitr)
+n <- length(y)
+
+loglik_data <- c(
+  "OLS Full"            = as.numeric(logLik(m3)),
+  "Static VIX"          = loglik_static_reg,
+  "Dynamic VIX"         = loglik_dynamic_reg,
+  "Static VIX+Time"     = loglik_static_vix_time,
+  "Dyn VIX+Static Time" = loglik_dynamic_vix_static_time,
+  "Local Level"         = loglik_lvl,
+  "Local Trend"         = loglik_trd,
+  "Stationary"          = loglik_stat_model,
+  "General State Space" = loglik_general,
+  "AR(1) VIX Effect"    = loglik_autoreg,
+  "AutoCorr Error"      = loglik_autocor
+)
+
+params_data <- c(3, 1, 2, 1, 2, 3, 5, 4, 8, 3, 5) 
+
+results_table <- data.frame(
+  Model  = names(loglik_data),
+  LogLik = as.numeric(loglik_data),
+  params = params_data
+)
+
+# Calculate AIC and BIC 
+results_table$AIC <- 2 * results_table$params - 2 * results_table$LogLik
+results_table$BIC <- log(n) * results_table$params - 2 * results_table$LogLik
+
+final_table <- results_table[order(results_table$AIC), ]
+
+kable(final_table[, c("Model", "LogLik", "AIC", "BIC")], digits = 2, caption = "Model Comparison: AIC and BIC Metrics")
+```
+
+<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
+#
+The comprehensive model comparison reveals substantial differences in performance across the alternative econometric and state space specifications. Model adequacy is evaluated using the log-likelihood, Akaike Information Criterion (AIC) and Bayesian Information Criterion (BIC).
+
+Among all estimated models, the General State Space specification achieves the strongest overall performance, with the highest log-likelihood value and the lowest AIC and BIC values:
+
+$$
+\log \mathcal{L} \approx 299.50
+$$
+
+$$
+AIC \approx -582.99
+$$
+
+$$
+BIC \approx -551.93
+$$
+
+These results indicate that the general state space framework provides the best balance between model fit and complexity. The superior performance suggests that EURIBOR dynamics are driven by complex latent processes that cannot be fully captured through simpler regression or trend-based specifications.
+
+The Local Trend model also performs very strongly, achieving the second-best fit among all specifications. This result highlights the importance of stochastic trend dynamics in explaining long-run interest rate movements.
+
+The Stationary and Local Level models generate moderate performance, suggesting that latent stochastic structures capture an important portion of EURIBOR persistence even without observable explanatory variables.
+
+In contrast, the regression-based specifications with VIX covariates perform substantially worse according to all information criteria. Although these models capture certain aspects of market volatility effects, their overall fit remains relatively weak compared with the more flexible latent state formulations.
+
+The autoregressive coefficient model for the VIX effect produces the weakest performance among all specifications. This result suggests that allowing only the VIX coefficient to evolve dynamically is insufficient for capturing the broader stochastic structure of the EURIBOR process.
+
+Interestingly, the model with autocorrelated errors performs considerably better than several regression-based models, indicating that serial dependence is an important characteristic of interest rate dynamics.
+
+Overall, the model comparison strongly supports the use of flexible latent state specifications for modeling EURIBOR dynamics. The results indicate that stochastic trends, hidden state components and evolving latent processes play a substantially more important role than simple observable regressors alone.
+
+The evidence therefore suggests that advanced state space models provide a superior framework for modeling, filtering and forecasting financial time series characterized by persistence, structural instability and changing macro-financial conditions.
+
+
+
+# 16. Residual diagnostics and ACF
+Residual diagnostics are essential for evaluating model adequacy.
+
+If the model is correctly specified, residuals should behave as white noise:
+$$
+\varepsilon_t \sim WN(0,\sigma^2)
+$$
+This implies:
+
+zero mean,
+constant variance,
+no serial correlation.
+
+Autocorrelation is evaluated using:
+
+residual plots,
+autocorrelation function (ACF),
+Ljung-Box test.
+Ljung-Box Test
+
+$$
+Q = n(n+2)\sum_{k=1}^{m}\frac{\hat{\rho}_k^2}{n-k}
+$$
+
+A large p-value suggests no remaining serial correlation in residuals.
+
+```{r residual}
+
+resids_gen <- residuals(filtered_last, sd = FALSE)
+
+# Ljung-Box test
+lb_test <- Box.test(resids_gen, lag = 12, type = "Ljung-Box")
+
+print(lb_test)
+
+
+par(mfrow=c(1,3))
+hist(resids_gen, breaks=20, main="Histogram of Residuals", col="lightblue")
+qqnorm(resids_gen)
+qqline(resids_gen, col="red")
+
+par(mfrow=c(1,1))
+acf(resids_gen, main="ACF of Residuals: General State Space Model")
+
+
+
+```
+
+#
+Residual diagnostics for the General State Space Model indicate that the specification captures the underlying EURIBOR dynamics relatively well.
+
+The histogram of residuals shows that most residual observations are concentrated around zero, suggesting that the model does not exhibit substantial systematic bias. However, the distribution appears somewhat leptokurtic, with several extreme observations located in the tails. This behavior is typical for financial time series, where crisis periods and abrupt monetary policy changes generate occasional large shocks.
+
+The Normal Q-Q plot reveals noticeable deviations from the theoretical normal distribution, particularly in the tails. While the central part of the residual distribution follows the normal line reasonably closely, extreme positive and negative residuals depart substantially from normality. This result suggests the presence of heavy tails and occasional extreme market movements that are difficult to capture fully within a Gaussian state space framework.
+
+The autocorrelation function (ACF) of residuals shows that almost all autocorrelation coefficients remain within the confidence bands. This indicates that the residual process contains little remaining serial dependence after model estimation.
+
+The Ljung-Box test further confirms this result:
+
+$$
+Q = 17.124
+$$
+
+with:
+
+$$
+p\text{-value} = 0.145
+$$
+
+Since the p-value is greater than the conventional 5% significance level, the null hypothesis of no serial correlation cannot be rejected. Therefore, the residuals behave approximately as white noise.
+
+Economically, these results indicate that the General State Space Model successfully captures most of the dynamic structure present in the EURIBOR series. Although certain extreme observations remain unexplained during periods of severe financial stress, the absence of significant residual autocorrelation suggests that the model specification is statistically adequate.
+
+Overall, the residual diagnostics support the validity of the General State Space Model as an appropriate framework for modeling and forecasting Euro Area interest rate dynamics.
+
+
+
+# 17. Forecasting
+One of the primary advantages of state space models is their forecasting capability through recursive state updating.
+
+Future states are predicted according to:
+
+$$
+X_{t+1} = GX_t + w_t
+$$
+while future observations satisfy:
+
+$$
+Y_{t+1} = FX_{t+1} + v_t
+$$
+Forecast intervals are constructed using prediction variances from the Kalman filter.
+
+Prediction Interval
+
+$$
+\hat{Y}{t+h} \pm 1.96\sqrt{Var(\hat{Y}{t+h})}
+$$
+
+Forecasting provides insights into future EURIBOR dynamics under the estimated state space structure.
+
+```{r forecasting}
+# Next 12 months forecast
+n_ahead <- 12
+fore <- dlmForecast(filtered_last, nAhead = n_ahead)
+
+fore_means <- fore$a[,1] 
+fore_sd <- sqrt(unlist(fore$Q)) 
+
+forecast_table <- data.frame(
+  Month = seq(as.Date("2026-01-01"), by = "month", length.out = 12),
+  Forecast = as.numeric(fore$a[,1]),
+  Lower_95 = as.numeric(fore$a[,1] - 1.96 * fore_sd),
+  Upper_95 = as.numeric(fore$a[,1] + 1.96 * fore_sd)
+)
+
+kable(forecast_table, digits = 4, caption = "12-Month Forecast for EURIBOR 3M (2026)")
+
+plot(y, xlim=c(2024, 2027), ylim=c(min(y), max(y)+1), 
+     main="12-Month Forecast: EURIBOR 3M with 95% Prediction Intervals",
+     ylab="EURIBOR 3M", xlab="Time")
+
+lines(ts(fore_means, start = c(2026, 1), frequency = 12), col="red", lwd=2)
+
+# 95% Prediction Interval (1.96 * SD) 
+lines(ts(fore_means + 1.96 * fore_sd, start = c(2026, 1), frequency = 12), col="blue", lty=2)
+lines(ts(fore_means - 1.96 * fore_sd, start = c(2026, 1), frequency = 12), col="blue", lty=2)
+
+legend("topright", legend=c("Actual Data", "Forecast", "95% Prediction Interval"), 
+       col=c("black", "red", "blue"), lty=c(1, 1, 2), lwd=c(1, 2, 1))
+
+```
+
+#
+The forecasting exercise based on the General State Space Model provides projections for the EURIBOR 3-month interest rate over the 2026 horizon together with 95% prediction intervals.
+
+The point forecasts indicate a gradual decline in EURIBOR throughout the forecast horizon. The predicted interest rate decreases from approximately:
+
+$$
+2.05
+$$
+
+at the beginning of 2026 to approximately:
+
+$$
+1.80
+$$
+
+by the end of the year.
+
+This downward trajectory suggests expectations of gradually easing monetary conditions and declining short-term interest rates over the forecast period.
+
+The forecast path remains relatively smooth, reflecting the persistent latent dynamics estimated by the state space specification. Economically, this behavior is consistent with gradual monetary policy normalization and the slow-moving nature of interest rate processes.
+
+The prediction intervals widen substantially as the forecast horizon increases. At short horizons, the confidence bands remain relatively narrow, indicating greater certainty about near-term interest rate dynamics. However, uncertainty increases progressively over time, leading to much wider intervals by the end of 2026.
+
+For example, the lower bound of the 95% prediction interval eventually becomes slightly negative, while the upper bound rises above 3.7. This widening uncertainty reflects the accumulation of forecast error and the stochastic nature of the latent state process.
+
+The forecast graph further illustrates that the General State Space Model captures the recent evolution of EURIBOR reasonably well and produces smooth forward projections consistent with the estimated latent dynamics.
+
+Overall, the forecasting results demonstrate the practical usefulness of state space models for interest rate prediction. The model provides coherent point forecasts together with probabilistic uncertainty measures, making the framework particularly valuable for financial risk analysis and monetary policy forecasting applications.
+
+
+
+# 18. Backtesting
+Forecast accuracy is evaluated by comparing predicted values with realized observations.
+
+Forecast Error
+
+$$
+e_t = y_t - \hat{y}_t
+$$
+Forecast evaluation measures the practical predictive performance of the state space model under real market conditions.
+
+```{r backtesting}
+
+I_2026 <- get_eurostat(id = "irt_st_m", filters = list(geo = "EA"))
+
+Int3_2026 <- I_2026 %>% 
+  filter(int_rt == "IRT_M3", 
+         time >= as.Date("2026-01-01")) %>% 
+  arrange(time)
+
+actual_values <- as.numeric(Int3_2026$values)
+
+comparison_table <- data.frame(
+  Month = format(Int3_2026$time, "%Y-%m"),
+  Actual = actual_values,
+  Forecast = as.numeric(fore$a[1:length(actual_values), 1]),
+  Error = actual_values - as.numeric(fore$a[1:length(actual_values), 1])
+)
+
+kable(comparison_table, digits = 3, caption = "Backtesting: Actual vs Forecast (2026)")
+
+```
+
+<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
+#
+The backtesting exercise evaluates the short-term forecasting performance of the General State Space Model by comparing forecasted EURIBOR values with the actual observed data for the beginning of 2026.
+
+The forecast errors remain relatively small across all evaluation periods, indicating that the model produces reasonably accurate short-term predictions.
+
+For January and February 2026, the model slightly overestimates the observed EURIBOR values, generating forecast errors of approximately:
+
+$$
+-0.017
+$$
+
+and
+
+$$
+-0.023
+$$
+
+respectively.
+
+In contrast, during March and April 2026, the model underestimates the realized interest rates, producing positive forecast errors of approximately:
+
+$$
+0.090
+$$
+
+and
+
+$$
+0.175
+$$
+
+The gradual increase in forecast errors over time is consistent with the natural accumulation of uncertainty as the forecasting horizon expands. Nevertheless, the overall magnitude of prediction errors remains relatively moderate, suggesting that the General State Space Model captures the short-run dynamics of EURIBOR reasonably well.
+
+Economically, the results indicate that the latent state dynamics estimated by the model remain informative for near-term interest rate forecasting, even under changing market conditions.
+
+The backtesting results therefore provide additional empirical support for the forecasting capability of the General State Space framework and confirm its practical usefulness for financial risk modeling and monetary policy analysis.
+
+
+
+<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
+# 19. Conclusion
+
+1.Research Objective and Methodology
+This study analyzed the dynamics of the 3-month EURIBOR, a primary financial indicator for the Euro Area. Utilizing data covering the period from 1996 to 2026, a "General State Space" model was developed to evaluate the interest rate's sensitivity to market volatility (represented by the VIX index) and underlying temporal trends.
+
+2.Key Findings
+Model Performance: Through a comparative analysis of 11 different econometric models, the General State Space model was identified as the most robust, exhibiting superior predictive accuracy based on AIC and BIC criteria.
+
+Backtesting and Reliability: The model's predictive capability was validated through backtesting against the observed data for the first four months of 2026. Forecast errors were small in the first months and grew with the horizon, as expected for a multi-step forecast.
+
+3.Economic Implications
+The model forecasts a gradual decline of the 3-month EURIBOR from about 2.05% in January 2026 to about 1.80% in December 2026, with prediction intervals that widen quickly over the horizon. This path serves as an important barometer for credit markets in the Eurozone and reflects the market’s response to the European Central Bank's (ECB) monetary policy stance.
+
