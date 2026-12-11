@@ -31,9 +31,18 @@ OLS and rolling-window regression · linear Gaussian state space models · Kalma
 ## Repository structure
 
 ```
-euribor_state_space_model.Rmd   full analysis in R Markdown
-figures/                        selected plots used in this README
+euribor_state_space_model.Rmd           full analysis in R Markdown
+report/euribor_state_space_model.html   rendered report with all code outputs and plots
+figures/                                selected plots used in this README
 ```
+
+To read the full report, download `report/euribor_state_space_model.html` and open it in a browser.
+
+## Known limitations
+
+- In the models with an autoregressive VIX coefficient and with an autocorrelated error (Sections 13–14), the initial state variance is set to `1e-6`. This keeps the intercept and trend coefficients fixed at zero, so these two models fit worse than they would with a diffuse prior like the one used in the other models.
+- The rolling-window analysis uses 16 windows of 13 months that cover 1996–2005 only.
+- The report uses data downloaded in June 2026. Knitting it again downloads newer data, so the backtest table will include more months of 2026.
 
 ## How to run
 

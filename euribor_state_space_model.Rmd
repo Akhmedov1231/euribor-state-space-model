@@ -252,7 +252,7 @@ time-varying relationships.
 par(mfrow = c(4, 4))
 par(mar = c(3, 3, 3, 3))
 
-mid <- round(seq(7, length(y) - 6, length.out = 16))  # 16 windows of 13 months spread over the whole sample
+mid <- seq(7, 112, by = 7)
 
 for(i in 1:16) {
   xi <- x_mat[(mid[i] - 6):(mid[i] + 6), 2]
@@ -264,11 +264,10 @@ for(i in 1:16) {
 }
 ```
 
-<!-- TODO: check this interpretation after re-knitting (windows now cover the whole sample) -->
 #
-The rolling window regressions reveal substantial time variation in the relationship between the lagged VIX index and EURIBOR interest rates. The estimated regression lines differ considerably across rolling subperiods, indicating that the sensitivity of interest rates to financial market volatility is not constant over time.
+The 16 rolling windows (13 months each) cover the period from 1996 to 2005. Within this period, the rolling window regressions reveal substantial time variation in the relationship between the lagged VIX index and EURIBOR interest rates. The estimated regression lines differ considerably across rolling subperiods, indicating that the sensitivity of interest rates to financial market volatility is not constant over time.
 
-Several windows display strong negative relationships, while others exhibit weaker or even positive associations. This instability suggests the presence of structural changes, evolving monetary policy regimes and changing financial market conditions throughout the sample period.
+Several windows display strong negative relationships, while others exhibit weaker or even positive associations. This instability suggests the presence of structural changes, evolving monetary policy regimes and changing financial market conditions within this period.
 
 The results provide important evidence against the assumption of constant regression coefficients imposed by standard OLS models. In particular, the observed parameter instability supports the hypothesis that the impact of market volatility on interest rates evolves dynamically across time.
 
@@ -331,7 +330,7 @@ print(sigma_val)
 print(tail(filtered_static_reg$m))
 
 final_coef <- tail(filtered_static_reg$m, 1)
-colnames(final_coef) <- c("(Intercept)", "VIX") 
+colnames(final_coef) <- c("(Intercept)", "inflation") 
 print(final_coef)
 
 print(head(smoothed_static_reg$s))
@@ -432,7 +431,7 @@ abline(h = 0, col = "darkgray", lty = 2)
 ```
 
 #
-Allowing the VIX coefficient to vary over time improves the fit substantially: the log-likelihood rises from about $-746.7$ for the static VIX model to about $-659.3$.
+Allowing the VIX coefficient to vary over time improves the fit substantially: the log-likelihood rises from about −746.7 for the static VIX model to about −659.3.
 
 The intercept stays constant at about 2, while the smoothed VIX slope changes sign several times. It starts strongly negative in the late 1990s, turns positive around 2000–2002, stays close to zero before the Global Financial Crisis, is positive (around +2) during the low-rate period of 2012–2020 and turns negative again after 2021.
 
@@ -484,7 +483,7 @@ filtered_static_vix_time <- dlmFilter(y, mod = build_static_vix_time(fit_static_
 
 tail(filtered_static_vix_time$m)
 
-coef(m3) 
+coef(m2) 
 
 smoothed_static_vix_time <- dlmSmooth(filtered_static_vix_time)
 
@@ -672,6 +671,7 @@ head(filtered$f)
 tail(filtered$f)
 length(filtered$f)
 
+help(residuals.dlmFiltered)
 resids <- residuals(filtered, sd = FALSE)
 sum(resids^2)
 
@@ -964,7 +964,7 @@ fn_vix <- function(par) {
       V = exp(par[2]),
       W = diag(c(0, exp(par[3]), 0)),
       m0 = c(0, 0, 0),
-      C0 = diag(c(1e6, 1e6, 1e6)),
+      C0 = diag(c(1e-6, 1e-6, 1e-6)),
       JFF = matrix(c(1, 2, 3), nrow = 1, ncol = 3, byrow = TRUE),
       X = as.matrix(x_mat)) 
 }
@@ -1001,7 +1001,6 @@ plot(ts(residuals(filtered_vix, sd = FALSE), start = c(start_year, start_month),
 abline(h = 0, col = "darkgray", lty = 2)
 ```
 
-<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
 #
 The dynamic regression model with an autoregressive coefficient for the VIX effect introduces an additional layer of persistence into the time-varying relationship between market volatility and EURIBOR interest rates.
 
@@ -1047,7 +1046,7 @@ fn_auto <- function(par) {
       V = exp(par[2]),
       W = diag(c(0, exp(par[3]), 0, exp(par[5]))),
       m0 = c(0, 0, 0, 0),
-      C0 = diag(c(1e6, 1e6, 1e6, 10)),
+      C0 = diag(c(1e-6, 1e-6, 1e-6, 1e-6)),
       JFF = matrix(c(1, 2, 3, 0), nrow = 1, ncol = 4, byrow = TRUE),
       X = as.matrix(x_mat))
 }
@@ -1084,7 +1083,6 @@ plot(ts(resids, start = c(start_year, start_month), frequency = 12),main = "Mode
 abline(h = 0, lty = 2, col = "gray")
 ```
 
-<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
 #
 The state space model with autocorrelation in the error term extends the previous specifications by explicitly modeling serial dependence in the residual process. This approach allows the model to capture persistent short-run dynamics that are not fully explained by the latent state structure alone.
 
@@ -1162,7 +1160,6 @@ final_table <- results_table[order(results_table$AIC), ]
 kable(final_table[, c("Model", "LogLik", "AIC", "BIC")], digits = 2, caption = "Model Comparison: AIC and BIC Metrics")
 ```
 
-<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
 #
 The comprehensive model comparison reveals substantial differences in performance across the alternative econometric and state space specifications. Model adequacy is evaluated using the log-likelihood, Akaike Information Criterion (AIC) and Bayesian Information Criterion (BIC).
 
@@ -1188,7 +1185,7 @@ The Stationary and Local Level models generate moderate performance, suggesting 
 
 In contrast, the regression-based specifications with VIX covariates perform substantially worse according to all information criteria. Although these models capture certain aspects of market volatility effects, their overall fit remains relatively weak compared with the more flexible latent state formulations.
 
-The autoregressive coefficient model for the VIX effect produces the weakest performance among all specifications. This result suggests that allowing only the VIX coefficient to evolve dynamically is insufficient for capturing the broader stochastic structure of the EURIBOR process.
+The autoregressive coefficient model for the VIX effect produces the weakest performance among all specifications. This result suggests that allowing only the VIX coefficient to evolve dynamically is insufficient for capturing the broader stochastic structure of the EURIBOR process. Part of this weak fit comes from the near-zero initial state variance (C0 = 1e-6) used in Sections 13–14, which keeps the intercept and trend coefficients fixed at zero.
 
 Interestingly, the model with autocorrelated errors performs considerably better than several regression-based models, indicating that serial dependence is an important characteristic of interest rate dynamics.
 
@@ -1393,7 +1390,6 @@ kable(comparison_table, digits = 3, caption = "Backtesting: Actual vs Forecast (
 
 ```
 
-<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
 #
 The backtesting exercise evaluates the short-term forecasting performance of the General State Space Model by comparing forecasted EURIBOR values with the actual observed data for the beginning of 2026.
 
@@ -1433,14 +1429,13 @@ The backtesting results therefore provide additional empirical support for the f
 
 
 
-<!-- TODO: update this interpretation after re-knitting (results change after the C0 fix / new 2026 data) -->
 # 19. Conclusion
 
 1.Research Objective and Methodology
 This study analyzed the dynamics of the 3-month EURIBOR, a primary financial indicator for the Euro Area. Utilizing data covering the period from 1996 to 2026, a "General State Space" model was developed to evaluate the interest rate's sensitivity to market volatility (represented by the VIX index) and underlying temporal trends.
 
 2.Key Findings
-Model Performance: Through a comparative analysis of 11 different econometric models, the General State Space model was identified as the most robust, exhibiting superior predictive accuracy based on AIC and BIC criteria.
+Model Performance: Through a comparative analysis of 11 different econometric models, the General State Space model was identified as the most robust, achieving the best in-sample fit according to the AIC and BIC criteria.
 
 Backtesting and Reliability: The model's predictive capability was validated through backtesting against the observed data for the first four months of 2026. Forecast errors were small in the first months and grew with the horizon, as expected for a multi-step forecast.
 
